@@ -17,13 +17,34 @@ import oshi.software.os.FileSystem;
 import oshi.software.os.OSFileStore;
 import oshi.software.os.OperatingSystem;
 
+import java.io.InputStream;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 public final class ServerSpecsPlugin extends JavaPlugin implements CommandExecutor {
+
+    private static final String LOOKUP_SCHEME = "https";
+    private static final String LOOKUP_HOST = "ipinfo.io";
+    private static final String LOOKUP_PATH = "json";
+
+    private static final String SPEED_SCHEME = "https";
+    private static final String SPEED_HOST = "https://cloudflare.com";
+    private static final long DOWNLOAD_BYTES = 25_000_000L;
+    private static final int UPLOAD_BYTES = 10_000_000;
+
+    private final AtomicBoolean speedtestRunning = new AtomicBoolean(false);
 
     @Override
     public void onEnable() {
@@ -31,22 +52,133 @@ public final class ServerSpecsPlugin extends JavaPlugin implements CommandExecut
         if (cmd != null) {
             cmd.setExecutor(this);
         }
-        getLogger().info("ServerSpecs 1.0 aktif! Gunakan /serverspecs (atau /specs).");
+        getLogger().info("ServerSpecs 1.0 aktif! Gunakan /specs atau /specs speedtest.");
     }
 
     @Override
     public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
-        sender.sendMessage(ChatColor.YELLOW + "Mengambil data spesifikasi mesin & jaringan (~1 detik)...");
-
-        Bukkit.getScheduler().runTaskAsynchronously(this, () -> {
-            List<String> lines = collectSpecs();
-            Bukkit.getScheduler().runTask(this, () -> {
-                for (String line : lines) {
-                    sender.sendMessage(line);
+        if (args.length > 0 && args[0].equalsIgnoreCase("speedtest")) {
+            if (!speedtestRunning.compareAndSet(false, true)) {
+                sender.sendMessage(ChatColor.RED + "Speedtest sedang berjalan, tunggu sampai selesai.");
+                return true;
+            }
+            sender.sendMessage(ChatColor.YELLOW + "Menjalankan speedtest internet node (ping, download 25 MB, upload 10 MB)...");
+            Bukkit.getScheduler().runTaskAsynchronously(this, () -> {
+                try {
+                    List<String> lines = runSpeedtest();
+                    sendLinesSync(sender, lines);
+                } finally {
+                    speedtestRunning.set(false);
                 }
             });
+            return true;
+        }
+
+        sender.sendMessage(ChatColor.YELLOW + "Mengambil data spesifikasi mesin, jaringan & provider (~1-2 detik)...");
+        Bukkit.getScheduler().runTaskAsynchronously(this, () -> {
+            List<String> lines = collectSpecs();
+            sendLinesSync(sender, lines);
         });
         return true;
+    }
+
+    private void sendLinesSync(CommandSender sender, List<String> lines) {
+        Bukkit.getScheduler().runTask(this, () -> {
+            for (String line : lines) {
+                sender.sendMessage(line);
+            }
+        });
+    }
+
+    private List<String> runSpeedtest() {
+        List<String> out = new ArrayList<>();
+        out.add(ChatColor.DARK_GRAY + "========================================");
+        out.add(ChatColor.GOLD + "" + ChatColor.BOLD + "  ServerSpecs 1.0 " + ChatColor.GRAY + "- Speedtest Internet Node");
+        out.add(ChatColor.DARK_GRAY + "========================================");
+
+        try {
+            HttpClient client = HttpClient.newBuilder()
+                    .connectTimeout(Duration.ofSeconds(6))
+                    .build();
+
+            String downBase = SPEED_SCHEME + "://" + SPEED_HOST + "/__down";
+            String upUrl = SPEED_SCHEME + "://" + SPEED_HOST + "/__up";
+
+            // 1. Ping HTTP (rata-rata 3 percobaan)
+            long totalPingNs = 0L;
+            int pingSuccess = 0;
+            for (int i = 0; i < 3; i++) {
+                long t0 = System.nanoTime();
+                HttpRequest pingReq = HttpRequest.newBuilder()
+                        .uri(URI.create(downBase + "?bytes=0"))
+                        .timeout(Duration.ofSeconds(5))
+                        .GET()
+                        .build();
+                HttpResponse<Void> pingResp = client.send(pingReq, HttpResponse.BodyHandlers.discarding());
+                long elapsed = System.nanoTime() - t0;
+                if (pingResp.statusCode() >= 200 && pingResp.statusCode() < 400) {
+                    totalPingNs += elapsed;
+                    pingSuccess++;
+                }
+            }
+            if (pingSuccess > 0) {
+                double avgMs = (totalPingNs / (double) pingSuccess) / 1_000_000.0;
+                out.add(kv("Ping HTTP (Cloudflare)", String.format(Locale.US, "%.1f ms", avgMs)));
+            } else {
+                out.add(kv("Ping HTTP (Cloudflare)", "Gagal diukur"));
+            }
+
+            // 2. Download 25 MB (streaming agar hemat RAM)
+            HttpRequest downReq = HttpRequest.newBuilder()
+                    .uri(URI.create(downBase + "?bytes=" + DOWNLOAD_BYTES))
+                    .timeout(Duration.ofSeconds(30))
+                    .GET()
+                    .build();
+            long dlStart = System.nanoTime();
+            HttpResponse<InputStream> downResp = client.send(downReq, HttpResponse.BodyHandlers.ofInputStream());
+            long downloaded = 0L;
+            try (InputStream in = downResp.body()) {
+                byte[] buf = new byte[16384];
+                int read;
+                while ((read = in.read(buf)) != -1) {
+                    downloaded += read;
+                }
+            }
+            long dlElapsedNs = Math.max(1L, System.nanoTime() - dlStart);
+            if (downResp.statusCode() == 200 && downloaded > 0) {
+                double dlSeconds = dlElapsedNs / 1_000_000_000.0;
+                double dlMbps = (downloaded * 8.0) / (dlSeconds * 1_000_000.0);
+                out.add(kv("Download", String.format(Locale.US, "%.2f Mbps (%.2f MB dalam %.2f dtk)",
+                        dlMbps, downloaded / 1_000_000.0, dlSeconds)));
+            } else {
+                out.add(kv("Download", "Gagal (HTTP " + downResp.statusCode() + ")"));
+            }
+
+            // 3. Upload 10 MB
+            byte[] payload = new byte[UPLOAD_BYTES];
+            HttpRequest upReq = HttpRequest.newBuilder()
+                    .uri(URI.create(upUrl))
+                    .timeout(Duration.ofSeconds(30))
+                    .header("Content-Type", "application/octet-stream")
+                    .POST(HttpRequest.BodyPublishers.ofByteArray(payload))
+                    .build();
+            long ulStart = System.nanoTime();
+            HttpResponse<Void> upResp = client.send(upReq, HttpResponse.BodyHandlers.discarding());
+            long ulElapsedNs = Math.max(1L, System.nanoTime() - ulStart);
+            if (upResp.statusCode() >= 200 && upResp.statusCode() < 300) {
+                double ulSeconds = ulElapsedNs / 1_000_000_000.0;
+                double ulMbps = (UPLOAD_BYTES * 8.0) / (ulSeconds * 1_000_000.0);
+                out.add(kv("Upload", String.format(Locale.US, "%.2f Mbps (%.2f MB dalam %.2f dtk)",
+                        ulMbps, UPLOAD_BYTES / 1_000_000.0, ulSeconds)));
+            } else {
+                out.add(kv("Upload", "Gagal (HTTP " + upResp.statusCode() + ")"));
+            }
+        } catch (Exception e) {
+            out.add(kv("Status", "Gagal menjalankan speedtest (" + e.getClass().getSimpleName() + ")"));
+        }
+
+        out.add(ChatColor.DARK_GRAY + "========================================");
+        return out;
     }
 
     private List<String> collectSpecs() {
@@ -82,131 +214,14 @@ public final class ServerSpecsPlugin extends JavaPlugin implements CommandExecut
         out.add(ChatColor.GOLD + "" + ChatColor.BOLD + "  ServerSpecs 1.0 " + ChatColor.GRAY + "- Spesifikasi Mesin Host");
         out.add(ChatColor.DARK_GRAY + "========================================");
 
+        // Provider & Tipe Mesin (VPS/VM vs Bare Metal)
+        out.add(section("Provider & Tipe Mesin"));
+        out.add(kv("Tipe Mesin", detectMachineType(cs)));
+        appendProviderInfo(out);
+
         // Sistem & Server
         out.add(section("Sistem & Server"));
         out.add(kv("OS", os + " (" + System.getProperty("os.arch") + ")"));
         out.add(kv("Host/Board", safe(cs.getManufacturer()) + " " + safe(cs.getModel())));
         out.add(kv("Uptime Host", formatDuration(os.getSystemUptime())));
         out.add(kv("Server", Bukkit.getName() + " " + Bukkit.getMinecraftVersion() + " | Java " + System.getProperty("java.version")));
-        double[] tps = Bukkit.getTPS();
-        out.add(kv("TPS (1m/5m/15m)", String.format(Locale.US, "%.2f / %.2f / %.2f", tps[0], tps[1], tps[2])));
-
-        // CPU
-        out.add(section("Prosesor (CPU)"));
-        out.add(kv("Model", safe(cpuId.getName())));
-        out.add(kv("Vendor / Arch", safe(cpuId.getVendor()) + " | " + (cpuId.isCpu64bit() ? "64-bit" : "32-bit")));
-        out.add(kv("Core / Thread", cpu.getPhysicalProcessorCount() + " core fisik / " + cpu.getLogicalProcessorCount() + " thread logis"));
-        out.add(kv("Clock Base / Max", formatHz(cpuId.getVendorFreq()) + " / " + formatHz(cpu.getMaxFreq())));
-        out.add(kv("Beban CPU Host", String.format(Locale.US, "%.1f%%", cpuLoadPct)));
-
-        // RAM & JVM
-        long totalRam = mem.getTotal();
-        long availRam = mem.getAvailable();
-        long usedRam = totalRam - availRam;
-        out.add(section("Memori (RAM & JVM)"));
-        out.add(kv("RAM Mesin", formatBytes(usedRam) + " / " + formatBytes(totalRam)
-                + String.format(Locale.US, " (%.1f%%)", totalRam > 0 ? (usedRam * 100.0 / totalRam) : 0.0)));
-        out.add(kv("Swap Mesin", formatBytes(mem.getVirtualMemory().getSwapUsed()) + " / " + formatBytes(mem.getVirtualMemory().getSwapTotal())));
-
-        List<PhysicalMemory> sticks = mem.getPhysicalMemory();
-        if (sticks.isEmpty()) {
-            out.add(kv("Detail Modul RAM", "Tidak diekspos oleh hypervisor/container"));
-        } else {
-            for (int i = 0; i < sticks.size(); i++) {
-                PhysicalMemory pm = sticks.get(i);
-                String speed = pm.getClockSpeed() > 0 ? (pm.getClockSpeed() / 1_000_000L) + " MHz" : "N/A";
-                out.add(kv("DIMM #" + (i + 1), formatBytes(pm.getCapacity()) + " " + safe(pm.getMemoryType()) + " @ " + speed));
-            }
-        }
-
-        Runtime rt = Runtime.getRuntime();
-        long jvmUsed = rt.totalMemory() - rt.freeMemory();
-        out.add(kv("JVM Heap", formatBytes(jvmUsed) + " terpakai / " + formatBytes(rt.totalMemory()) + " alokasi / " + formatBytes(rt.maxMemory()) + " maks"));
-
-        // Storage
-        out.add(section("Penyimpanan (Storage)"));
-        FileSystem fs = os.getFileSystem();
-        for (OSFileStore store : fs.getFileStores()) {
-            long total = store.getTotalSpace();
-            if (total <= 0) {
-                continue;
-            }
-            long usable = store.getUsableSpace();
-            long used = total - usable;
-            out.add(kv(store.getMount() + " (" + store.getType() + ")",
-                    formatBytes(used) + " / " + formatBytes(total) + " (sisa " + formatBytes(usable) + ")"));
-        }
-
-        // Jaringan
-        out.add(section("Jaringan (Network)"));
-        boolean foundNic = false;
-        for (int i = 0; i < nics.size(); i++) {
-            NetworkIF nic = nics.get(i);
-            nic.updateAttributes();
-            String[] ipv4 = nic.getIPv4addr();
-            String[] ipv6 = nic.getIPv6addr();
-            if (ipv4.length == 0 && ipv6.length == 0) {
-                continue;
-            }
-            foundNic = true;
-            long speedBps = nic.getSpeed();
-            String linkSpeed = speedBps > 0 ? String.format(Locale.US, "%.0f Mbps", speedBps / 1_000_000.0) : "Tidak diketahui (virtual/container)";
-            long rxDelta = Math.max(0L, nic.getBytesRecv() - rxBefore[i]);
-            long txDelta = Math.max(0L, nic.getBytesSent() - txBefore[i]);
-
-            out.add(kv("Interface", nic.getName() + " (" + safe(nic.getDisplayName()) + ")"));
-            out.add(kv("  IP", "v4=" + (ipv4.length > 0 ? Arrays.toString(ipv4) : "-")
-                    + " | v6=" + (ipv6.length > 0 ? Arrays.toString(ipv6) : "-")));
-            out.add(kv("  Link Speed", linkSpeed));
-            out.add(kv("  Traffic 1s", "RX " + formatBytes(rxDelta) + "/s | TX " + formatBytes(txDelta) + "/s"));
-            out.add(kv("  Total RX/TX", formatBytes(nic.getBytesRecv()) + " / " + formatBytes(nic.getBytesSent())));
-        }
-        if (!foundNic) {
-            out.add(kv("Interface", "Tidak ada interface IP aktif yang terdeteksi"));
-        }
-
-        out.add(ChatColor.DARK_GRAY + "========================================");
-        return out;
-    }
-
-    private String section(String title) {
-        return ChatColor.AQUA + "" + ChatColor.BOLD + "\n[" + title + "]";
-    }
-
-    private String kv(String key, String value) {
-        return ChatColor.GRAY + " • " + ChatColor.WHITE + key + ": " + ChatColor.GREEN + value;
-    }
-
-    private String safe(String s) {
-        return (s == null || s.isBlank()) ? "Tidak diketahui" : s.trim();
-    }
-
-    private String formatHz(long hz) {
-        if (hz <= 0) {
-            return "N/A";
-        }
-        return String.format(Locale.US, "%.2f GHz", hz / 1_000_000_000.0);
-    }
-
-    private String formatBytes(long bytes) {
-        if (bytes < 1024L) {
-            return bytes + " B";
-        }
-        String[] units = {"KB", "MB", "GB", "TB"};
-        double val = bytes;
-        int idx = -1;
-        while (val >= 1024.0 && idx < units.length - 1) {
-            val /= 1024.0;
-            idx++;
-        }
-        return String.format(Locale.US, "%.2f %s", val, units[idx]);
-    }
-
-    private String formatDuration(long seconds) {
-        Duration d = Duration.ofSeconds(Math.max(0L, seconds));
-        long days = d.toDays();
-        long hours = d.toHoursPart();
-        long minutes = d.toMinutesPart();
-        return days + "h " + hours + "j " + minutes + "m";
-    }
-}
