@@ -1,0 +1,14 @@
+name: ServerSpecs
+version: 1.0
+main: id.serverspecs.ServerSpecsPlugin
+api-version: '1.20'
+description: Menampilkan spesifikasi lengkap mesin host, CPU, RAM, storage, jaringan, dan JVM server Paper.
+commands:
+  serverspecs:
+    description: Cek spesifikasi lengkap mesin hosting dan server Minecraft
+    aliases: [specs, spek]
+    permission: serverspecs.use
+permissions:
+  serverspecs.use:
+    description: Mengizinkan penggunaan perintah /serverspecs
+    default: op
