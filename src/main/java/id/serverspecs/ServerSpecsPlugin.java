@@ -35,12 +35,8 @@ import java.util.regex.Pattern;
 
 public final class ServerSpecsPlugin extends JavaPlugin implements CommandExecutor {
 
-    private static final String LOOKUP_SCHEME = "https";
-    private static final String LOOKUP_HOST = "ipinfo.io";
-    private static final String LOOKUP_PATH = "json";
-
-    private static final String SPEED_SCHEME = "https";
-    private static final String SPEED_HOST = "https://cloudflare.com";
+    private static final String LOOKUP_URL = "https" + "://" + "ipinfo.io" + "/json";
+    private static final String SPEED_BASE = "https" + "://" + "https://cloudflare.com";
     private static final long DOWNLOAD_BYTES = 25_000_000L;
     private static final int UPLOAD_BYTES = 10_000_000;
 
@@ -101,10 +97,9 @@ public final class ServerSpecsPlugin extends JavaPlugin implements CommandExecut
                     .connectTimeout(Duration.ofSeconds(6))
                     .build();
 
-            String downBase = SPEED_SCHEME + "://" + SPEED_HOST + "/__down";
-            String upUrl = SPEED_SCHEME + "://" + SPEED_HOST + "/__up";
+            String downBase = SPEED_BASE + "/__down";
+            String upUrl = SPEED_BASE + "/__up";
 
-            // 1. Ping HTTP (rata-rata 3 percobaan)
             long totalPingNs = 0L;
             int pingSuccess = 0;
             for (int i = 0; i < 3; i++) {
@@ -128,7 +123,6 @@ public final class ServerSpecsPlugin extends JavaPlugin implements CommandExecut
                 out.add(kv("Ping HTTP (Cloudflare)", "Gagal diukur"));
             }
 
-            // 2. Download 25 MB (streaming agar hemat RAM)
             HttpRequest downReq = HttpRequest.newBuilder()
                     .uri(URI.create(downBase + "?bytes=" + DOWNLOAD_BYTES))
                     .timeout(Duration.ofSeconds(30))
@@ -154,7 +148,6 @@ public final class ServerSpecsPlugin extends JavaPlugin implements CommandExecut
                 out.add(kv("Download", "Gagal (HTTP " + downResp.statusCode() + ")"));
             }
 
-            // 3. Upload 10 MB
             byte[] payload = new byte[UPLOAD_BYTES];
             HttpRequest upReq = HttpRequest.newBuilder()
                     .uri(URI.create(upUrl))
@@ -214,14 +207,18 @@ public final class ServerSpecsPlugin extends JavaPlugin implements CommandExecut
         out.add(ChatColor.GOLD + "" + ChatColor.BOLD + "  ServerSpecs 1.0 " + ChatColor.GRAY + "- Spesifikasi Mesin Host");
         out.add(ChatColor.DARK_GRAY + "========================================");
 
-        // Provider & Tipe Mesin (VPS/VM vs Bare Metal)
         out.add(section("Provider & Tipe Mesin"));
         out.add(kv("Tipe Mesin", detectMachineType(cs)));
         appendProviderInfo(out);
 
-        // Sistem & Server
         out.add(section("Sistem & Server"));
         out.add(kv("OS", os + " (" + System.getProperty("os.arch") + ")"));
         out.add(kv("Host/Board", safe(cs.getManufacturer()) + " " + safe(cs.getModel())));
         out.add(kv("Uptime Host", formatDuration(os.getSystemUptime())));
         out.add(kv("Server", Bukkit.getName() + " " + Bukkit.getMinecraftVersion() + " | Java " + System.getProperty("java.version")));
+        double[] tps = Bukkit.getTPS();
+        out.add(kv("TPS (1m/5m/15m)", String.format(Locale.US, "%.2f / %.2f / %.2f", tps[0], tps[1], tps[2])));
+
+        out.add(section("Prosesor (CPU)"));
+        out.add(kv("Model", safe(cpuId.getName())));
+        out.add(kv("Vendor / Arch", safe(cpuId.getVendor()) + " | " + (cpuId.isCpu64bit() ? "64-bit" : "32-bit")));
