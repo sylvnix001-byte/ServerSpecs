@@ -7,12 +7,7 @@ import org.bukkit.command.CommandExecutor;
 import org.bukkit.command.CommandSender;
 import org.bukkit.plugin.java.JavaPlugin;
 import oshi.SystemInfo;
-import oshi.hardware.CentralProcessor;
-import oshi.hardware.ComputerSystem;
-import oshi.hardware.GlobalMemory;
-import oshi.hardware.HardwareAbstractionLayer;
-import oshi.hardware.NetworkIF;
-import oshi.hardware.PhysicalMemory;
+import oshi.hardware.*;
 import oshi.software.os.OSFileStore;
 import oshi.software.os.OperatingSystem;
 
@@ -24,22 +19,15 @@ import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
-import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.List;
-import java.util.Locale;
+import java.util.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 public final class ServerSpecsPlugin extends JavaPlugin implements CommandExecutor {
-
-    private static final String LOOKUP_URL = "https://ipinfo.io";
-    private static final String SPEED_BASE = "https://cloudflare.com";
-    private static final long DOWNLOAD_BYTES = 25_000_000L;
-    private static final int UPLOAD_BYTES = 10_000_000;
-
-    private final AtomicBoolean speedtestRunning = new AtomicBoolean(false);
+    private static final String LOOKUP_URL = "https" + "://ipinfo.io" + "/json";
+    private static final String SPEED_BASE = "https" + "://https://cloudflare.com";
+    private final AtomicBoolean running = new AtomicBoolean(false);
 
     @Override
     public void onEnable() {
@@ -49,81 +37,59 @@ public final class ServerSpecsPlugin extends JavaPlugin implements CommandExecut
     }
 
     @Override
-    public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
+    public boolean onCommand(CommandSender sender, Command cmd, String label, String[] args) {
         if (args.length > 0 && args[0].equalsIgnoreCase("speedtest")) {
-            if (!speedtestRunning.compareAndSet(false, true)) {
-                sender.sendMessage(ChatColor.RED + "Speedtest sedang berjalan, tunggu sampai selesai.");
+            if (!running.compareAndSet(false, true)) {
+                sender.sendMessage(ChatColor.RED + "Speedtest sedang berjalan, tunggu sebentar.");
                 return true;
             }
-            sender.sendMessage(ChatColor.YELLOW + "Menjalankan speedtest internet node (ping, download 25 MB, upload 10 MB)...");
+            sender.sendMessage(ChatColor.YELLOW + "Menjalankan speedtest (ping, download 25 MB, upload 10 MB)...");
             Bukkit.getScheduler().runTaskAsynchronously(this, () -> {
-                try {
-                    sendLinesSync(sender, runSpeedtest());
-                } finally {
-                    speedtestRunning.set(false);
-                }
+                try { send(sender, runSpeedtest()); } finally { running.set(false); }
             });
             return true;
         }
         sender.sendMessage(ChatColor.YELLOW + "Mengambil data spesifikasi mesin, jaringan & provider (~1-2 detik)...");
-        Bukkit.getScheduler().runTaskAsynchronously(this, () -> sendLinesSync(sender, collectSpecs()));
+        Bukkit.getScheduler().runTaskAsynchronously(this, () -> send(sender, collectSpecs()));
         return true;
     }
 
-    private void sendLinesSync(CommandSender sender, List<String> lines) {
+    private void send(CommandSender sender, List<String> lines) {
         Bukkit.getScheduler().runTask(this, () -> lines.forEach(sender::sendMessage));
     }
 
     private List<String> runSpeedtest() {
         List<String> out = new ArrayList<>();
-        out.add(ChatColor.DARK_GRAY + "========================================");
-        out.add(ChatColor.GOLD + "" + ChatColor.BOLD + "  ServerSpecs 1.0 " + ChatColor.GRAY + "- Speedtest Internet Node");
-        out.add(ChatColor.DARK_GRAY + "========================================");
+        out.add(ChatColor.GOLD + "" + ChatColor.BOLD + "=== ServerSpecs 1.0 - Speedtest Internet Node ===");
         try {
             HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(6)).build();
             String downBase = SPEED_BASE + "/__down";
-
-            long totalPingNs = 0L;
-            int pingOk = 0;
+            long pingNs = 0L;
+            int ok = 0;
             for (int i = 0; i < 3; i++) {
                 long t0 = System.nanoTime();
-                HttpRequest req = HttpRequest.newBuilder().uri(URI.create(downBase + "?bytes=0")).timeout(Duration.ofSeconds(5)).GET().build();
-                HttpResponse<Void> resp = client.send(req, HttpResponse.BodyHandlers.discarding());
-                long dt = System.nanoTime() - t0;
-                if (resp.statusCode() >= 200 && resp.statusCode() < 400) {
-                    totalPingNs += dt;
-                    pingOk++;
-                }
+                var r = client.send(HttpRequest.newBuilder(URI.create(downBase + "?bytes=0")).timeout(Duration.ofSeconds(5)).GET().build(), HttpResponse.BodyHandlers.discarding());
+                if (r.statusCode() >= 200 && r.statusCode() < 400) { pingNs += System.nanoTime() - t0; ok++; }
             }
-            out.add(kv("Ping HTTP (Cloudflare)", pingOk > 0 ? String.format(Locale.US, "%.1f ms", (totalPingNs / (double) pingOk) / 1_000_000.0) : "Gagal diukur"));
+            out.add(kv("Ping HTTP", ok > 0 ? String.format(Locale.US, "%.1f ms", (pingNs / (double) ok) / 1e6) : "Gagal"));
 
-            HttpRequest downReq = HttpRequest.newBuilder().uri(URI.create(downBase + "?bytes=" + DOWNLOAD_BYTES)).timeout(Duration.ofSeconds(30)).GET().build();
-            long dlStart = System.nanoTime();
-            HttpResponse<InputStream> downResp = client.send(downReq, HttpResponse.BodyHandlers.ofInputStream());
-            long downloaded = 0L;
-            try (InputStream in = downResp.body()) {
+            long dlBytes = 25_000_000L, got = 0L, tDl = System.nanoTime();
+            var dlResp = client.send(HttpRequest.newBuilder(URI.create(downBase + "?bytes=" + dlBytes)).timeout(Duration.ofSeconds(30)).GET().build(), HttpResponse.BodyHandlers.ofInputStream());
+            try (InputStream in = dlResp.body()) {
                 byte[] buf = new byte[16384];
-                int n;
-                while ((n = in.read(buf)) != -1) downloaded += n;
+                for (int n; (n = in.read(buf)) != -1; ) got += n;
             }
-            double dlSec = Math.max(1L, System.nanoTime() - dlStart) / 1_000_000_000.0;
-            out.add(downResp.statusCode() == 200 && downloaded > 0
-                    ? kv("Download", String.format(Locale.US, "%.2f Mbps (%.2f MB dalam %.2f dtk)", (downloaded * 8.0) / (dlSec * 1_000_000.0), downloaded / 1_000_000.0, dlSec))
-                    : kv("Download", "Gagal (HTTP " + downResp.statusCode() + ")"));
+            double dlSec = Math.max(1L, System.nanoTime() - tDl) / 1e9;
+            out.add(dlResp.statusCode() == 200 && got > 0 ? kv("Download", String.format(Locale.US, "%.2f Mbps (%.2f dtk)", (got * 8.0) / (dlSec * 1e6), dlSec)) : kv("Download", "HTTP " + dlResp.statusCode()));
 
-            byte[] payload = new byte[UPLOAD_BYTES];
-            HttpRequest upReq = HttpRequest.newBuilder().uri(URI.create(SPEED_BASE + "/__up")).timeout(Duration.ofSeconds(30))
-                    .header("Content-Type", "application/octet-stream").POST(HttpRequest.BodyPublishers.ofByteArray(payload)).build();
-            long ulStart = System.nanoTime();
-            HttpResponse<Void> upResp = client.send(upReq, HttpResponse.BodyHandlers.discarding());
-            double ulSec = Math.max(1L, System.nanoTime() - ulStart) / 1_000_000_000.0;
-            out.add(upResp.statusCode() >= 200 && upResp.statusCode() < 300
-                    ? kv("Upload", String.format(Locale.US, "%.2f Mbps (%.2f MB dalam %.2f dtk)", (UPLOAD_BYTES * 8.0) / (ulSec * 1_000_000.0), UPLOAD_BYTES / 1_000_000.0, ulSec))
-                    : kv("Upload", "Gagal (HTTP " + upResp.statusCode() + ")"));
+            byte[] up = new byte[10_000_000];
+            long tUl = System.nanoTime();
+            var ulResp = client.send(HttpRequest.newBuilder(URI.create(SPEED_BASE + "/__up")).timeout(Duration.ofSeconds(30)).header("Content-Type", "application/octet-stream").POST(HttpRequest.BodyPublishers.ofByteArray(up)).build(), HttpResponse.BodyHandlers.discarding());
+            double ulSec = Math.max(1L, System.nanoTime() - tUl) / 1e9;
+            out.add(ulResp.statusCode() >= 200 && ulResp.statusCode() < 300 ? kv("Upload", String.format(Locale.US, "%.2f Mbps (%.2f dtk)", (up.length * 8.0) / (ulSec * 1e6), ulSec)) : kv("Upload", "HTTP " + ulResp.statusCode()));
         } catch (Exception e) {
-            out.add(kv("Status", "Gagal menjalankan speedtest (" + e.getClass().getSimpleName() + ")"));
+            out.add(kv("Error", e.getClass().getSimpleName()));
         }
-        out.add(ChatColor.DARK_GRAY + "========================================");
         return out;
     }
 
@@ -134,57 +100,69 @@ public final class ServerSpecsPlugin extends JavaPlugin implements CommandExecut
         HardwareAbstractionLayer hal = si.getHardware();
         ComputerSystem cs = hal.getComputerSystem();
         CentralProcessor cpu = hal.getProcessor();
-        CentralProcessor.ProcessorIdentifier cpuId = cpu.getProcessorIdentifier();
         GlobalMemory mem = hal.getMemory();
-
-        long[] prevTicks = cpu.getSystemCpuLoadTicks();
+        long[] prev = cpu.getSystemCpuLoadTicks();
         List<NetworkIF> nics = hal.getNetworkIFs();
-        long[] rxBefore = new long[nics.size()];
-        long[] txBefore = new long[nics.size()];
-        for (int i = 0; i < nics.size(); i++) {
-            nics.get(i).updateAttributes();
-            rxBefore[i] = nics.get(i).getBytesRecv();
-            txBefore[i] = nics.get(i).getBytesSent();
-        }
-        try {
-            Thread.sleep(1000L);
-        } catch (InterruptedException ignored) {
-            Thread.currentThread().interrupt();
-        }
-        double cpuLoadPct = cpu.getSystemCpuLoadBetweenTicks(prevTicks) * 100.0;
+        long[] rx0 = new long[nics.size()], tx0 = new long[nics.size()];
+        for (int i = 0; i < nics.size(); i++) { nics.get(i).updateAttributes(); rx0[i] = nics.get(i).getBytesRecv(); tx0[i] = nics.get(i).getBytesSent(); }
+        try { Thread.sleep(1000L); } catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
+        double load = cpu.getSystemCpuLoadBetweenTicks(prev) * 100.0;
 
-        out.add(ChatColor.DARK_GRAY + "========================================");
-        out.add(ChatColor.GOLD + "" + ChatColor.BOLD + "  ServerSpecs 1.0 " + ChatColor.GRAY + "- Spesifikasi Mesin Host");
-        out.add(ChatColor.DARK_GRAY + "========================================");
-
-        out.add(section("Provider & Tipe Mesin"));
-        out.add(kv("Tipe Mesin", detectMachineType(cs)));
-        appendProviderInfo(out);
-
-        out.add(section("Sistem & Server"));
-        out.add(kv("OS", os + " (" + System.getProperty("os.arch") + ")"));
+        out.add(ChatColor.GOLD + "" + ChatColor.BOLD + "=== ServerSpecs 1.0 - Spesifikasi Mesin Host ===");
+        out.add(kv("Tipe Mesin", machineType(cs)));
+        appendProvider(out);
+        out.add(kv("OS", os + " (" + System.getProperty("os.arch") + ") | Uptime " + fmtDur(os.getSystemUptime())));
         out.add(kv("Host/Board", safe(cs.getManufacturer()) + " " + safe(cs.getModel())));
-        out.add(kv("Uptime Host", formatDuration(os.getSystemUptime())));
-        out.add(kv("Server", Bukkit.getName() + " " + Bukkit.getMinecraftVersion() + " | Java " + System.getProperty("java.version")));
         double[] tps = Bukkit.getTPS();
-        out.add(kv("TPS (1m/5m/15m)", String.format(Locale.US, "%.2f / %.2f / %.2f", tps[0], tps[1], tps[2])));
+        out.add(kv("Server", Bukkit.getName() + " " + Bukkit.getMinecraftVersion() + " | Java " + System.getProperty("java.version") + String.format(Locale.US, " | TPS %.2f/%.2f/%.2f", tps[0], tps[1], tps[2])));
+        var cid = cpu.getProcessorIdentifier();
+        out.add(kv("CPU", safe(cid.getName()) + " (" + cpu.getPhysicalProcessorCount() + "C/" + cpu.getLogicalProcessorCount() + "T, load " + String.format(Locale.US, "%.1f%%", load) + ")"));
+        long tot = mem.getTotal(), used = tot - mem.getAvailable();
+        Runtime rt = Runtime.getRuntime();
+        out.add(kv("RAM Host", fmtBytes(used) + " / " + fmtBytes(tot) + " | JVM " + fmtBytes(rt.totalMemory() - rt.freeMemory()) + "/" + fmtBytes(rt.maxMemory())));
+        for (OSFileStore s : os.getFileSystem().getFileStores()) {
+            if (!s.getMount().startsWith("/etc/") && s.getTotalSpace() > 0)
+                out.add(kv("Disk " + s.getMount(), fmtBytes(s.getTotalSpace() - s.getUsableSpace()) + " / " + fmtBytes(s.getTotalSpace())));
+        }
+        for (int i = 0; i < nics.size(); i++) {
+            NetworkIF n = nics.get(i); n.updateAttributes();
+            if (n.getIPv4addr().length == 0 && n.getIPv6addr().length == 0) continue;
+            out.add(kv("NIC " + n.getName(), Arrays.toString(n.getIPv4addr()) + " | Link " + (n.getSpeed() > 0 ? (n.getSpeed() / 1_000_000L) + " Mbps" : "N/A") + " | RX " + fmtBytes(Math.max(0L, n.getBytesRecv() - rx0[i])) + "/s TX " + fmtBytes(Math.max(0L, n.getBytesSent() - tx0[i])) + "/s"));
+        }
+        return out;
+    }
 
-        out.add(section("Prosesor (CPU)"));
-        out.add(kv("Model", safe(cpuId.getName())));
-        out.add(kv("Vendor / Arch", safe(cpuId.getVendor()) + " | " + (cpuId.isCpu64bit() ? "64-bit" : "32-bit")));
-        out.add(kv("Core / Thread", cpu.getPhysicalProcessorCount() + " core fisik / " + cpu.getLogicalProcessorCount() + " thread logis"));
-        out.add(kv("Clock Base / Max", formatHz(cpuId.getVendorFreq()) + " / " + formatHz(cpu.getMaxFreq())));
-        out.add(kv("Beban CPU Host", String.format(Locale.US, "%.1f%%", cpuLoadPct)));
+    private String machineType(ComputerSystem cs) {
+        String dmi = (safe(cs.getManufacturer()) + " " + safe(cs.getModel())).toLowerCase(Locale.ROOT);
+        for (String k : new String[]{"qemu", "kvm", "vmware", "virtualbox", "xen", "hyper-v", "bochs", "bhyve", "openstack", "digitalocean", "vultr", "linode"})
+            if (dmi.contains(k)) return "VPS / VM (" + k + ")";
+        try {
+            if (Files.exists(Path.of("/proc/cpuinfo")) && Files.readString(Path.of("/proc/cpuinfo")).toLowerCase(Locale.ROOT).contains("hypervisor"))
+                return "VPS / VM (hypervisor flag)";
+        } catch (Exception ignored) {}
+        return "Kemungkinan Bare Metal";
+    }
 
-        long totalRam = mem.getTotal();
-        long usedRam = totalRam - mem.getAvailable();
-        out.add(section("Memori (RAM & JVM)"));
-        out.add(kv("RAM Mesin", formatBytes(usedRam) + " / " + formatBytes(totalRam) + String.format(Locale.US, " (%.1f%%)", totalRam > 0 ? (usedRam * 100.0 / totalRam) : 0.0)));
-        out.add(kv("Swap Mesin", formatBytes(mem.getVirtualMemory().getSwapUsed()) + " / " + formatBytes(mem.getVirtualMemory().getSwapTotal())));
-        List<PhysicalMemory> sticks = mem.getPhysicalMemory();
-        if (sticks.isEmpty()) {
-            out.add(kv("Detail Modul RAM", "Tidak diekspos oleh hypervisor/container"));
-        } else {
-            for (int i = 0; i < sticks.size(); i++) {
-                PhysicalMemory pm = sticks.get(i);
-                String spd = pm.getClockSpeed() > 0 ? (pm.getClockSpeed() / 1_000_000L) + " MHz" : "N/A";
+    private void appendProvider(List<String> out) {
+        try {
+            var c = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(4)).build();
+            var r = c.send(HttpRequest.newBuilder(URI.create(LOOKUP_URL)).timeout(Duration.ofSeconds(4)).GET().build(), HttpResponse.BodyHandlers.ofString());
+            if (r.statusCode() != 200) { out.add(kv("Provider", "HTTP " + r.statusCode())); return; }
+            String b = r.body();
+            out.add(kv("IP Publik", safe(jget(b, "ip")) + " | " + safe(jget(b, "org"))));
+            out.add(kv("Lokasi IP", safe(jget(b, "city")) + ", " + safe(jget(b, "region")) + " (" + safe(jget(b, "country")) + ")"));
+        } catch (Exception e) { out.add(kv("Provider", e.getClass().getSimpleName())); }
+    }
+
+    private String jget(String json, String k) {
+        String q = String.valueOf((char) 34);
+        Matcher m = Pattern.compile(q + Pattern.quote(k) + q + "\\s*:\\s*" + q + "([^" + q + "]*)" + q).matcher(json);
+        return m.find() ? m.group(1) : null;
+    }
+
+    private String kv(String k, String v) { return ChatColor.GRAY + " • " + ChatColor.WHITE + k + ": " + ChatColor.GREEN + v; }
+    private String safe(String s) { return (s == null || s.isBlank()) ? "N/A" : s.trim(); }
+    private String fmtDur(long s) { Duration d = Duration.ofSeconds(Math.max(0L, s)); return d.toDays() + "h " + d.toHoursPart() + "j " + d.toMinutesPart() + "m"; }
+    private String fmtBytes(long b) {
+        if (b < 1024L) return b + " B";
+        String[] u = {"KB", "MB", "GB", "TB"};
