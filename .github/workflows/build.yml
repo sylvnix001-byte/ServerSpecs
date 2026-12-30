@@ -1,0 +1,30 @@
+name: Build ServerSpecs1.0
+
+on:
+  push:
+    branches: [ "main" ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+          cache: 'maven'
+
+      - name: Build JAR dengan Maven
+        run: mvn -B clean package
+
+      - name: Upload ServerSpecs1.0.jar
+        uses: actions/upload-artifact@v4
+        with:
+          name: ServerSpecs1.0
+          path: target/ServerSpecs1.0.jar
