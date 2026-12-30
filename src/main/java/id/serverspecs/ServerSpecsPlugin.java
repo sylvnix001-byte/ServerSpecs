@@ -34,8 +34,8 @@ import java.util.regex.Pattern;
 
 public final class ServerSpecsPlugin extends JavaPlugin implements CommandExecutor {
 
-    private static final String LOOKUP_URL = "https://" + "ipinfo.io" + "/json";
-    private static final String SPEED_BASE = "https://" + "speed.cloudflare.com";
+    private static final String LOOKUP_URL = "https://ipinfo.io";
+    private static final String SPEED_BASE = "https://cloudflare.com";
     private static final long DOWNLOAD_BYTES = 25_000_000L;
     private static final int UPLOAD_BYTES = 10_000_000;
 
@@ -44,9 +44,7 @@ public final class ServerSpecsPlugin extends JavaPlugin implements CommandExecut
     @Override
     public void onEnable() {
         var cmd = getCommand("serverspecs");
-        if (cmd != null) {
-            cmd.setExecutor(this);
-        }
+        if (cmd != null) cmd.setExecutor(this);
         getLogger().info("ServerSpecs 1.0 aktif! Gunakan /specs atau /specs speedtest.");
     }
 
@@ -67,18 +65,13 @@ public final class ServerSpecsPlugin extends JavaPlugin implements CommandExecut
             });
             return true;
         }
-
         sender.sendMessage(ChatColor.YELLOW + "Mengambil data spesifikasi mesin, jaringan & provider (~1-2 detik)...");
         Bukkit.getScheduler().runTaskAsynchronously(this, () -> sendLinesSync(sender, collectSpecs()));
         return true;
     }
 
     private void sendLinesSync(CommandSender sender, List<String> lines) {
-        Bukkit.getScheduler().runTask(this, () -> {
-            for (String line : lines) {
-                sender.sendMessage(line);
-            }
-        });
+        Bukkit.getScheduler().runTask(this, () -> lines.forEach(sender::sendMessage));
     }
 
     private List<String> runSpeedtest() {
@@ -86,79 +79,50 @@ public final class ServerSpecsPlugin extends JavaPlugin implements CommandExecut
         out.add(ChatColor.DARK_GRAY + "========================================");
         out.add(ChatColor.GOLD + "" + ChatColor.BOLD + "  ServerSpecs 1.0 " + ChatColor.GRAY + "- Speedtest Internet Node");
         out.add(ChatColor.DARK_GRAY + "========================================");
-
         try {
             HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(6)).build();
             String downBase = SPEED_BASE + "/__down";
-            String upUrl = SPEED_BASE + "/__up";
 
             long totalPingNs = 0L;
-            int pingSuccess = 0;
+            int pingOk = 0;
             for (int i = 0; i < 3; i++) {
                 long t0 = System.nanoTime();
-                HttpRequest pingReq = HttpRequest.newBuilder()
-                        .uri(URI.create(downBase + "?bytes=0"))
-                        .timeout(Duration.ofSeconds(5))
-                        .GET()
-                        .build();
-                HttpResponse<Void> pingResp = client.send(pingReq, HttpResponse.BodyHandlers.discarding());
-                long elapsed = System.nanoTime() - t0;
-                if (pingResp.statusCode() >= 200 && pingResp.statusCode() < 400) {
-                    totalPingNs += elapsed;
-                    pingSuccess++;
+                HttpRequest req = HttpRequest.newBuilder().uri(URI.create(downBase + "?bytes=0")).timeout(Duration.ofSeconds(5)).GET().build();
+                HttpResponse<Void> resp = client.send(req, HttpResponse.BodyHandlers.discarding());
+                long dt = System.nanoTime() - t0;
+                if (resp.statusCode() >= 200 && resp.statusCode() < 400) {
+                    totalPingNs += dt;
+                    pingOk++;
                 }
             }
-            out.add(kv("Ping HTTP (Cloudflare)", pingSuccess > 0
-                    ? String.format(Locale.US, "%.1f ms", (totalPingNs / (double) pingSuccess) / 1_000_000.0)
-                    : "Gagal diukur"));
+            out.add(kv("Ping HTTP (Cloudflare)", pingOk > 0 ? String.format(Locale.US, "%.1f ms", (totalPingNs / (double) pingOk) / 1_000_000.0) : "Gagal diukur"));
 
-            HttpRequest downReq = HttpRequest.newBuilder()
-                    .uri(URI.create(downBase + "?bytes=" + DOWNLOAD_BYTES))
-                    .timeout(Duration.ofSeconds(30))
-                    .GET()
-                    .build();
+            HttpRequest downReq = HttpRequest.newBuilder().uri(URI.create(downBase + "?bytes=" + DOWNLOAD_BYTES)).timeout(Duration.ofSeconds(30)).GET().build();
             long dlStart = System.nanoTime();
             HttpResponse<InputStream> downResp = client.send(downReq, HttpResponse.BodyHandlers.ofInputStream());
             long downloaded = 0L;
             try (InputStream in = downResp.body()) {
                 byte[] buf = new byte[16384];
-                int read;
-                while ((read = in.read(buf)) != -1) {
-                    downloaded += read;
-                }
+                int n;
+                while ((n = in.read(buf)) != -1) downloaded += n;
             }
-            long dlElapsedNs = Math.max(1L, System.nanoTime() - dlStart);
-            if (downResp.statusCode() == 200 && downloaded > 0) {
-                double dlSeconds = dlElapsedNs / 1_000_000_000.0;
-                double dlMbps = (downloaded * 8.0) / (dlSeconds * 1_000_000.0);
-                out.add(kv("Download", String.format(Locale.US, "%.2f Mbps (%.2f MB dalam %.2f dtk)",
-                        dlMbps, downloaded / 1_000_000.0, dlSeconds)));
-            } else {
-                out.add(kv("Download", "Gagal (HTTP " + downResp.statusCode() + ")"));
-            }
+            double dlSec = Math.max(1L, System.nanoTime() - dlStart) / 1_000_000_000.0;
+            out.add(downResp.statusCode() == 200 && downloaded > 0
+                    ? kv("Download", String.format(Locale.US, "%.2f Mbps (%.2f MB dalam %.2f dtk)", (downloaded * 8.0) / (dlSec * 1_000_000.0), downloaded / 1_000_000.0, dlSec))
+                    : kv("Download", "Gagal (HTTP " + downResp.statusCode() + ")"));
 
             byte[] payload = new byte[UPLOAD_BYTES];
-            HttpRequest upReq = HttpRequest.newBuilder()
-                    .uri(URI.create(upUrl))
-                    .timeout(Duration.ofSeconds(30))
-                    .header("Content-Type", "application/octet-stream")
-                    .POST(HttpRequest.BodyPublishers.ofByteArray(payload))
-                    .build();
+            HttpRequest upReq = HttpRequest.newBuilder().uri(URI.create(SPEED_BASE + "/__up")).timeout(Duration.ofSeconds(30))
+                    .header("Content-Type", "application/octet-stream").POST(HttpRequest.BodyPublishers.ofByteArray(payload)).build();
             long ulStart = System.nanoTime();
             HttpResponse<Void> upResp = client.send(upReq, HttpResponse.BodyHandlers.discarding());
-            long ulElapsedNs = Math.max(1L, System.nanoTime() - ulStart);
-            if (upResp.statusCode() >= 200 && upResp.statusCode() < 300) {
-                double ulSeconds = ulElapsedNs / 1_000_000_000.0;
-                double ulMbps = (UPLOAD_BYTES * 8.0) / (ulSeconds * 1_000_000.0);
-                out.add(kv("Upload", String.format(Locale.US, "%.2f Mbps (%.2f MB dalam %.2f dtk)",
-                        ulMbps, UPLOAD_BYTES / 1_000_000.0, ulSeconds)));
-            } else {
-                out.add(kv("Upload", "Gagal (HTTP " + upResp.statusCode() + ")"));
-            }
+            double ulSec = Math.max(1L, System.nanoTime() - ulStart) / 1_000_000_000.0;
+            out.add(upResp.statusCode() >= 200 && upResp.statusCode() < 300
+                    ? kv("Upload", String.format(Locale.US, "%.2f Mbps (%.2f MB dalam %.2f dtk)", (UPLOAD_BYTES * 8.0) / (ulSec * 1_000_000.0), UPLOAD_BYTES / 1_000_000.0, ulSec))
+                    : kv("Upload", "Gagal (HTTP " + upResp.statusCode() + ")"));
         } catch (Exception e) {
             out.add(kv("Status", "Gagal menjalankan speedtest (" + e.getClass().getSimpleName() + ")"));
         }
-
         out.add(ChatColor.DARK_GRAY + "========================================");
         return out;
     }
@@ -168,7 +132,6 @@ public final class ServerSpecsPlugin extends JavaPlugin implements CommandExecut
         SystemInfo si = new SystemInfo();
         OperatingSystem os = si.getOperatingSystem();
         HardwareAbstractionLayer hal = si.getHardware();
-
         ComputerSystem cs = hal.getComputerSystem();
         CentralProcessor cpu = hal.getProcessor();
         CentralProcessor.ProcessorIdentifier cpuId = cpu.getProcessorIdentifier();
@@ -183,13 +146,11 @@ public final class ServerSpecsPlugin extends JavaPlugin implements CommandExecut
             rxBefore[i] = nics.get(i).getBytesRecv();
             txBefore[i] = nics.get(i).getBytesSent();
         }
-
         try {
             Thread.sleep(1000L);
         } catch (InterruptedException ignored) {
             Thread.currentThread().interrupt();
         }
-
         double cpuLoadPct = cpu.getSystemCpuLoadBetweenTicks(prevTicks) * 100.0;
 
         out.add(ChatColor.DARK_GRAY + "========================================");
@@ -215,3 +176,15 @@ public final class ServerSpecsPlugin extends JavaPlugin implements CommandExecut
         out.add(kv("Clock Base / Max", formatHz(cpuId.getVendorFreq()) + " / " + formatHz(cpu.getMaxFreq())));
         out.add(kv("Beban CPU Host", String.format(Locale.US, "%.1f%%", cpuLoadPct)));
 
+        long totalRam = mem.getTotal();
+        long usedRam = totalRam - mem.getAvailable();
+        out.add(section("Memori (RAM & JVM)"));
+        out.add(kv("RAM Mesin", formatBytes(usedRam) + " / " + formatBytes(totalRam) + String.format(Locale.US, " (%.1f%%)", totalRam > 0 ? (usedRam * 100.0 / totalRam) : 0.0)));
+        out.add(kv("Swap Mesin", formatBytes(mem.getVirtualMemory().getSwapUsed()) + " / " + formatBytes(mem.getVirtualMemory().getSwapTotal())));
+        List<PhysicalMemory> sticks = mem.getPhysicalMemory();
+        if (sticks.isEmpty()) {
+            out.add(kv("Detail Modul RAM", "Tidak diekspos oleh hypervisor/container"));
+        } else {
+            for (int i = 0; i < sticks.size(); i++) {
+                PhysicalMemory pm = sticks.get(i);
+                String spd = pm.getClockSpeed() > 0 ? (pm.getClockSpeed() / 1_000_000L) + " MHz" : "N/A";
