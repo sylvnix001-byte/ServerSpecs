@@ -13,7 +13,6 @@ import oshi.hardware.GlobalMemory;
 import oshi.hardware.HardwareAbstractionLayer;
 import oshi.hardware.NetworkIF;
 import oshi.hardware.PhysicalMemory;
-import oshi.software.os.FileSystem;
 import oshi.software.os.OSFileStore;
 import oshi.software.os.OperatingSystem;
 
@@ -35,8 +34,8 @@ import java.util.regex.Pattern;
 
 public final class ServerSpecsPlugin extends JavaPlugin implements CommandExecutor {
 
-    private static final String LOOKUP_URL = "https" + "://" + "ipinfo.io" + "/json";
-    private static final String SPEED_BASE = "https" + "://" + "https://cloudflare.com";
+    private static final String LOOKUP_URL = "https://" + "ipinfo.io" + "/json";
+    private static final String SPEED_BASE = "https://" + "speed.cloudflare.com";
     private static final long DOWNLOAD_BYTES = 25_000_000L;
     private static final int UPLOAD_BYTES = 10_000_000;
 
@@ -61,8 +60,7 @@ public final class ServerSpecsPlugin extends JavaPlugin implements CommandExecut
             sender.sendMessage(ChatColor.YELLOW + "Menjalankan speedtest internet node (ping, download 25 MB, upload 10 MB)...");
             Bukkit.getScheduler().runTaskAsynchronously(this, () -> {
                 try {
-                    List<String> lines = runSpeedtest();
-                    sendLinesSync(sender, lines);
+                    sendLinesSync(sender, runSpeedtest());
                 } finally {
                     speedtestRunning.set(false);
                 }
@@ -71,10 +69,7 @@ public final class ServerSpecsPlugin extends JavaPlugin implements CommandExecut
         }
 
         sender.sendMessage(ChatColor.YELLOW + "Mengambil data spesifikasi mesin, jaringan & provider (~1-2 detik)...");
-        Bukkit.getScheduler().runTaskAsynchronously(this, () -> {
-            List<String> lines = collectSpecs();
-            sendLinesSync(sender, lines);
-        });
+        Bukkit.getScheduler().runTaskAsynchronously(this, () -> sendLinesSync(sender, collectSpecs()));
         return true;
     }
 
@@ -93,10 +88,7 @@ public final class ServerSpecsPlugin extends JavaPlugin implements CommandExecut
         out.add(ChatColor.DARK_GRAY + "========================================");
 
         try {
-            HttpClient client = HttpClient.newBuilder()
-                    .connectTimeout(Duration.ofSeconds(6))
-                    .build();
-
+            HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(6)).build();
             String downBase = SPEED_BASE + "/__down";
             String upUrl = SPEED_BASE + "/__up";
 
@@ -116,12 +108,9 @@ public final class ServerSpecsPlugin extends JavaPlugin implements CommandExecut
                     pingSuccess++;
                 }
             }
-            if (pingSuccess > 0) {
-                double avgMs = (totalPingNs / (double) pingSuccess) / 1_000_000.0;
-                out.add(kv("Ping HTTP (Cloudflare)", String.format(Locale.US, "%.1f ms", avgMs)));
-            } else {
-                out.add(kv("Ping HTTP (Cloudflare)", "Gagal diukur"));
-            }
+            out.add(kv("Ping HTTP (Cloudflare)", pingSuccess > 0
+                    ? String.format(Locale.US, "%.1f ms", (totalPingNs / (double) pingSuccess) / 1_000_000.0)
+                    : "Gagal diukur"));
 
             HttpRequest downReq = HttpRequest.newBuilder()
                     .uri(URI.create(downBase + "?bytes=" + DOWNLOAD_BYTES))
@@ -222,3 +211,7 @@ public final class ServerSpecsPlugin extends JavaPlugin implements CommandExecut
         out.add(section("Prosesor (CPU)"));
         out.add(kv("Model", safe(cpuId.getName())));
         out.add(kv("Vendor / Arch", safe(cpuId.getVendor()) + " | " + (cpuId.isCpu64bit() ? "64-bit" : "32-bit")));
+        out.add(kv("Core / Thread", cpu.getPhysicalProcessorCount() + " core fisik / " + cpu.getLogicalProcessorCount() + " thread logis"));
+        out.add(kv("Clock Base / Max", formatHz(cpuId.getVendorFreq()) + " / " + formatHz(cpu.getMaxFreq())));
+        out.add(kv("Beban CPU Host", String.format(Locale.US, "%.1f%%", cpuLoadPct)));
+
