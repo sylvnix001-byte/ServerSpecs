@@ -1,8 +1,8 @@
-name: Build ServerSpecs1.0
+name: Build ServerSpecs JAR
 
 on:
   push:
-    branches: [ "main" ]
+    branches: [ "main", "master" ]
   workflow_dispatch:
 
 jobs:
@@ -13,18 +13,23 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Verify project structure
+        run: |
+          ls -la
+          find . -maxdepth 4 -name "pom.xml"
+
       - name: Setup Java 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
           java-version: '17'
           cache: 'maven'
 
       - name: Build JAR dengan Maven
-        run: mvn -B clean package
+        run: mvn -B -ntp clean package
 
-      - name: Upload ServerSpecs1.0.jar
+      - name: Upload ServerSpecs JAR
         uses: actions/upload-artifact@v4
         with:
-          name: ServerSpecs1.0
-          path: target/ServerSpecs1.0.jar
+          name: ServerSpecs-1.2
+          path: target/ServerSpecs-1.2.jar
