@@ -1,35 +1,32 @@
-name: Build ServerSpecs JAR
+name: Build ServerSpecs
 
 on:
   push:
-    branches: [ "main", "master" ]
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
   workflow_dispatch:
 
 jobs:
   build:
     runs-on: ubuntu-latest
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Verify project structure
-        run: |
-          ls -la
-          find . -maxdepth 4 -name "pom.xml"
-
-      - name: Setup Java 17
-        uses: actions/setup-java@v5
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
           java-version: '17'
           cache: 'maven'
 
-      - name: Build JAR dengan Maven
-        run: mvn -B -ntp clean package
+      - name: Build with Maven
+        run: mvn -B clean package
 
-      - name: Upload ServerSpecs JAR
+      - name: Upload JAR artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ServerSpecs-1.2
-          path: target/ServerSpecs-1.2.jar
+          name: ServerSpecs-2.0.0
+          path: target/ServerSpecs-*.jar
+          if-no-files-found: error
