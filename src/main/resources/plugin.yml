@@ -1,14 +1,28 @@
 name: ServerSpecs
-version: 1.0
+version: '${project.version}'
 main: id.serverspecs.ServerSpecsPlugin
 api-version: '1.20'
-description: Menampilkan spesifikasi lengkap mesin host, CPU, RAM, storage, jaringan, dan JVM server Paper.
+folia-supported: true
+description: Diagnostik lengkap CPU, jenis RAM, storage, jaringan, IPv4/IPv6 publik, JVM, Paper TPS/MSPT, dan speedtest akurat.
+author: ServerSpecs
+
 commands:
   serverspecs:
-    description: Cek spesifikasi lengkap mesin hosting dan server Minecraft
+    description: Cek spesifikasi lengkap mesin host, jaringan, dan speedtest server Minecraft
     aliases: [specs, spek]
     permission: serverspecs.use
+    usage: /<command> [cpu|ram|disk|net|mc|speedtest|all|reload|help]
+
 permissions:
   serverspecs.use:
-    description: Mengizinkan penggunaan perintah /serverspecs
+    description: Mengizinkan penggunaan perintah dasar /serverspecs
+    default: op
+  serverspecs.network:
+    description: Mengizinkan melihat detail jaringan, antarmuka, dan IPv4/IPv6 publik
+    default: op
+  serverspecs.speedtest:
+    description: Mengizinkan menjalankan /serverspecs speedtest
+    default: op
+  serverspecs.admin:
+    description: Mengizinkan reload konfigurasi dan melihat IP asli tanpa masking
     default: op

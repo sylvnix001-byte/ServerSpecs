@@ -1,0 +1,57 @@
+# =========================================================
+# ServerSpecs v2.0.0 Configuration
+# Kompatibel: Paper 1.20.1 - 26.4.x (dan Purpur / Folia)
+# =========================================================
+
+# Pengaturan tampilan UI
+ui:
+  # Lebar progress bar karakter (mis. 12 = ▰▰▰▰▰▰▱▱▱▱▱▱)
+  bar-length: 12
+  # Tampilkan tombol navigasi klik di bagian bawah hasil command (khusus player)
+  clickable-footer: true
+
+# Privasi data sensitif (berguna saat membagikan screenshot)
+privacy:
+  # Sensor sebagian IPv4/IPv6 publik untuk non-admin (contoh: 103.145.xxx.xxx)
+  mask-public-ip: false
+  # Tampilkan hostname mesin
+  show-hostname: true
+  # Tampilkan alamat MAC antarmuka jaringan
+  show-mac-address: true
+
+# Pengaturan Speedtest Multi-Endpoint
+speedtest:
+  # Batas waktu koneksi & request (dalam detik)
+  connect-timeout-seconds: 8
+  request-timeout-seconds: 20
+
+  # Jumlah percobaan ping untuk menghitung Min / Avg / Max / Jitter
+  ping-samples: 5
+
+  # Durasi maksimal fase Download & Upload (dalam detik)
+  download-duration-seconds: 8
+  upload-duration-seconds: 8
+
+  # Jumlah koneksi paralel untuk link cepat (VPS 1 Gbps - 10 Gbps)
+  parallel-streams: 2
+
+  # Jeda minimum antar speedtest per server (detik) untuk mencegah spam bandwidth
+  cooldown-seconds: 15
+
+  # Ukuran payload per request (bytes)
+  # Download default: 25 MB per stream (berhenti otomatis saat durasi maksimal tercapai)
+  download-bytes-per-request: 25000000
+  # Upload default: 10 MB per stream
+  upload-bytes-per-request: 10000000
+
+  # Daftar URL fallback untuk Download (dicoba berurutan jika yang pertama gagal/terblokir)
+  download-endpoints:
+    - "https://speed.cloudflare.com/__down?bytes=%d"
+    - "https://nbg1-speed.hetzner.com/100MB.bin"
+    - "https://proof.ovh.net/files/10Mb.dat"
+    - "https://cachefly.cachefly.net/10mb.test"
+
+  # Daftar URL fallback untuk Upload (POST dengan Content-Length tetap agar tidak 411/400)
+  upload-endpoints:
+    - "https://speed.cloudflare.com/__up"
+    - "https://httpbin.org/post"
