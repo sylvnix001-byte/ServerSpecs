@@ -238,7 +238,7 @@ public final class NetworkCollector {
                             name,
                             nif.getDisplayName(),
                             nif.getMacaddr(),
-                            nif.getMTU(),
+                            (int) nif.getMTU(),
                             nif.getSpeed(),
                             v4,
                             v6,
