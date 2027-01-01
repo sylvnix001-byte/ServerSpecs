@@ -349,10 +349,13 @@ public final class SpeedtestService {
 
     private boolean quickProbeReachable(HttpClient client, String url, int timeoutSec) {
         try {
-            HttpRequest req = HttpRequest.newBuilder(URI.create(url))
+            String probeUrl = url.contains("__down?bytes=")
+                    ? url.replaceAll("bytes=\\d+", "bytes=1024")
+                    : url;
+            HttpRequest req = HttpRequest.newBuilder(URI.create(probeUrl))
                     .timeout(Duration.ofSeconds(Math.min(5, timeoutSec)))
                     .header("User-Agent", USER_AGENT)
-                    .header("Range", "bytes=0-1023")
+                    .header("Cache-Control", "no-cache")
                     .GET()
                     .build();
             HttpResponse<InputStream> resp = client.send(req, HttpResponse.BodyHandlers.ofInputStream());
