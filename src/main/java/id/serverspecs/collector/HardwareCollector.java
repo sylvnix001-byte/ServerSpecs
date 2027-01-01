@@ -229,12 +229,29 @@ public final class HardwareCollector {
 
                 try {
                     long[] prevTicks = cpu.getSystemCpuLoadTicks();
-                    Thread.sleep(250L);
+                    Thread.sleep(1000L);
                     double load = cpu.getSystemCpuLoadBetweenTicks(prevTicks);
                     if (load >= 0.0) loadPct = Math.min(100.0, load * 100.0);
                 } catch (InterruptedException ie) {
                     Thread.currentThread().interrupt();
                 } catch (Throwable ignored) {}
+
+                // Fallback ke CPU proses JVM jika hasil host OSHI masih 0% / tidak terbaca di container
+                if (loadPct <= 0.0) {
+                    try {
+                        java.lang.management.OperatingSystemMXBean osBean =
+                                ManagementFactory.getOperatingSystemMXBean();
+                        if (osBean instanceof com.sun.management.OperatingSystemMXBean sunOs) {
+                            double procLoad = sunOs.getProcessCpuLoad();
+                            if (procLoad >= 0.0) {
+                                loadPct = Math.min(100.0, procLoad * 100.0);
+                            } else {
+                                double sysLoad = sunOs.getCpuLoad();
+                                if (sysLoad >= 0.0) loadPct = Math.min(100.0, sysLoad * 100.0);
+                            }
+                        }
+                    } catch (Throwable ignored) {}
+                }
 
                 try {
                     double[] la = cpu.getSystemLoadAverage(3);
